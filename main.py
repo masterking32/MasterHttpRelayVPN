@@ -166,7 +166,8 @@ def main():
     if os.environ.get("DFT_AUTH_KEY"):
         config["auth_key"] = os.environ["DFT_AUTH_KEY"]
     if os.environ.get("DFT_SCRIPT_ID"):
-        config["script_id"] = os.environ["DFT_SCRIPT_ID"]
+        val = os.environ["DFT_SCRIPT_ID"]
+        config["script_id"] = [x.strip() for x in val.split(",") if x.strip()] if "," in val else val
 
     # CLI argument overrides
     if args.port is not None:
@@ -218,7 +219,14 @@ def main():
 
     # Always Apps Script mode — force-set for backward-compat configs.
     config["mode"] = "apps_script"
-    sid = config.get("script_ids") or config.get("script_id")
+    
+    # Consolidate script_id and script_ids into a single smart field.
+    sids = config.get("script_ids") or config.get("script_id")
+    if sids:
+        config["script_id"] = sids
+        config.pop("script_ids", None)
+    
+    sid = config.get("script_id")
     if not sid or (isinstance(sid, str) and sid == "YOUR_APPS_SCRIPT_DEPLOYMENT_ID"):
         print("Missing 'script_id' in config.")
         print("Deploy the Apps Script from Code.gs and paste the Deployment ID.")
@@ -241,9 +249,9 @@ def main():
 
     log.info("Apps Script relay : SNI=%s → script.google.com",
              config.get("front_domain", "www.google.com"))
-    script_ids = config.get("script_ids") or config.get("script_id")
+    script_ids = config.get("script_id")
     if isinstance(script_ids, list):
-        log.info("Script IDs        : %d scripts (sticky per-host)", len(script_ids))
+        log.info("Script IDs        : %d scripts (round-robin)", len(script_ids))
         for i, sid in enumerate(script_ids):
             _s = str(sid)
             masked = f"{_s[:6]}…{_s[-4:]}" if len(_s) > 12 else _s

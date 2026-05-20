@@ -60,7 +60,7 @@ Fix:
 1. Create a new Apps Script deployment.
 2. Copy the new Deployment ID into `config.json`.
 3. Confirm the deployment is a Web App with **Execute as: Me** and **Who has access: Anyone**.
-4. If quota is exhausted, wait for the quota reset or add more deployments with `script_ids`.
+4. If quota is exhausted, wait for the quota reset or add more deployments by providing a list of IDs in `script_id`.
 
 ## Page Looks Like Random Characters
 
@@ -105,7 +105,7 @@ Try these in order:
 
 1. Install all dependencies from [requirements.txt](../requirements.txt), especially `h2`.
 2. Run `python main.py --scan` and update `google_ip`.
-3. Deploy multiple Apps Script projects and use `script_ids`.
+3. Deploy multiple Apps Script projects and use a list of IDs in `script_id`.
 4. Keep `log_level` at `INFO` unless debugging.
 5. Use an exit node only when needed, because it adds another hop.
 

@@ -45,7 +45,7 @@ The network sees a Google-facing connection. The relay request carries the real 
 - Warm TLS connection pool for H1 fallback.
 - HTTP/2 multiplexing when the `h2` package is installed.
 - Batching for static sub-resource bursts.
-- Optional multiple `script_ids` for load balancing.
+- Optional multiple `script_id` for round-robin load balancing.
 - Optional range-parallel download acceleration for large files.
 - Optional exit node for destinations that block Google egress.
 

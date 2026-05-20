@@ -6,7 +6,7 @@
 		"mail.google.com",
 		"accounts.google.com"
 	],
-	"script_id": "YOUR_APPS_SCRIPT_DEPLOYMENT_ID",
+	"script_id": "YOUR_APPS_SCRIPT_DEPLOYMENT_ID", // Or a list for round-robin: ["ID1", "ID2"],
 	"auth_key": "CHANGE_ME_TO_A_STRONG_SECRET",
 	"listen_host": "127.0.0.1",
 	"http_port": 8085,

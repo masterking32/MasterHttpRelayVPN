@@ -6,11 +6,10 @@
 
 | تنظیم | معنی |
 |-------|------|
-| `script_id` | Deployment ID مربوط به Google Apps Script. برای یک deployment استفاده می‌شود. |
-| `script_ids` | آرایه‌ای از چند Deployment ID برای load balancing. به جای `script_id` استفاده می‌شود. |
+| `script_id` | Deployment ID مربوط به Google Apps Script. می‌تواند یک رشته متنی باشد یا آرایه‌ای از رشته‌ها برای load balancing به صورت round-robin. |
 | `auth_key` | رمز مشترک. باید دقیقا با `AUTH_KEY` داخل [apps_script/Code.gs](../../apps_script/Code.gs) یکی باشد. |
 
-اگر از `script_ids` استفاده می‌کنید، همه deployment ها باید `AUTH_KEY` یکسان داشته باشند.
+اگر از چندین ID در `script_id` استفاده می‌کنید، همه deployment ها باید `AUTH_KEY` یکسان داشته باشند.
 
 ## اتصال پراکسی
 
