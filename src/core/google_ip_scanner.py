@@ -9,7 +9,10 @@ IP to configure in config.json when your current IP is blocked.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
+import random
 import ssl
 import time
 from dataclasses import dataclass
@@ -32,6 +35,84 @@ class ProbeResult:
         return self.latency_ms is not None
 
 
+def _classify_fronted_failure(response: bytes, expected_host: str) -> str | None:
+    text = response.decode("utf-8", errors="ignore")
+    lower = text.lower()
+    if "<html" in lower:
+        if "login" in lower or "sign in" in lower:
+            return "html_login_page"
+        if "quota" in lower or "rate limit" in lower or "too many requests" in lower:
+            return "quota_limit_page"
+        return "html_non_json"
+    if " 30" in text[:32] and "location:" in lower:
+        return "redirect_loop"
+    if "401" in text[:32] or "403" in text[:32]:
+        return "auth_mismatch"
+    if "500" in text[:32] or "502" in text[:32] or "503" in text[:32]:
+        return "deployment_error"
+    if response and not text.startswith("HTTP/"):
+        return "invalid_http"
+    if text.startswith("HTTP/") and ("application/json" in lower):
+        body = text.split("\r\n\r\n", 1)[1] if "\r\n\r\n" in text else ""
+        try:
+            json.loads(body or "{}")
+        except json.JSONDecodeError:
+            return "invalid_json_response"
+    if f"host: {expected_host}".lower() not in lower and "host:" in lower:
+        return "auth_mismatch"
+    return None
+
+
+async def probe_via_fronted_h2(ip: str, sni: str, timeout: float, retries: int = 3) -> ProbeResult:
+    base_delay = 0.2
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.set_alpn_protocols(["h2", "http/1.1"])
+    start_time = time.time()
+    last_error = "probe_failed"
+    for attempt in range(retries):
+        writer = None
+        try:
+            # TLS warm-up + relay-aligned TLS path to front domain with explicit IPv4 target.
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(ip, 443, ssl=ctx, server_hostname=sni),
+                timeout=timeout,
+            )
+            ssl_obj = writer.get_extra_info("ssl_object")
+            if not ssl_obj:
+                return ProbeResult(ip=ip, error="tls_warmup_failed")
+            if ssl_obj.selected_alpn_protocol() == "h2":
+                writer.write(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                await writer.drain()
+                head = await asyncio.wait_for(reader.read(256), timeout=timeout)
+            else:
+                req = f"HEAD / HTTP/1.1\r\nHost: {sni}\r\nConnection: close\r\n\r\n".encode()
+                writer.write(req)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.read(512), timeout=timeout)
+            failure = _classify_fronted_failure(head, sni)
+            if failure:
+                return ProbeResult(ip=ip, error=failure)
+            if not head:
+                return ProbeResult(ip=ip, error="empty_response")
+            return ProbeResult(ip=ip, latency_ms=int((time.time() - start_time) * 1000))
+        except asyncio.TimeoutError:
+            last_error = "timeout"
+        except OSError as e:
+            last_error = f"network_error:{e.strerror or str(e)}"
+        except Exception as e:
+            last_error = f"probe_failed:{type(e).__name__}"
+        finally:
+            if writer is not None:
+                writer.close()
+                with contextlib.suppress(Exception):
+                    await writer.wait_closed()
+        if attempt < retries - 1:
+            await asyncio.sleep((base_delay * (2**attempt)) + random.uniform(0.0, 0.075))
+    return ProbeResult(ip=ip, error=last_error)
+
+
 async def _probe_ip(
     ip: str,
     sni: str,
@@ -51,60 +132,7 @@ async def _probe_ip(
         ProbeResult with latency_ms (if successful) or error message.
     """
     async with semaphore:
-        start_time = time.time()
-        try:
-            # Create SSL context that skips certificate verification
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-
-            # Connect to IP:443 with SNI set to the fronting domain
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(
-                    ip,
-                    443,
-                    ssl=ctx,
-                    server_hostname=sni,
-                ),
-                timeout=timeout,
-            )
-
-            # Send minimal HTTP HEAD request
-            request = f"HEAD / HTTP/1.1\r\nHost: {sni}\r\nConnection: close\r\n\r\n"
-            writer.write(request.encode())
-            await writer.drain()
-
-            # Read response header (first 256 bytes is plenty for HTTP status)
-            response = await asyncio.wait_for(reader.read(256), timeout=timeout)
-
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-
-            # Check if we got an HTTP response
-            if not response:
-                return ProbeResult(ip=ip, error="empty response")
-
-            response_str = response.decode("utf-8", errors="ignore")
-            if not response_str.startswith("HTTP/"):
-                return ProbeResult(ip=ip, error=f"invalid response: {response_str[:30]!r}")
-
-            # Success — return latency in milliseconds
-            elapsed_ms = int((time.time() - start_time) * 1000)
-            return ProbeResult(ip=ip, latency_ms=elapsed_ms)
-
-        except asyncio.TimeoutError:
-            return ProbeResult(ip=ip, error="timeout")
-        except ConnectionRefusedError:
-            return ProbeResult(ip=ip, error="connection refused")
-        except ConnectionResetError:
-            return ProbeResult(ip=ip, error="connection reset")
-        except OSError as e:
-            return ProbeResult(ip=ip, error=f"network error: {e.strerror or str(e)}")
-        except Exception as e:
-            return ProbeResult(ip=ip, error=f"probe failed: {type(e).__name__}")
+        return await probe_via_fronted_h2(ip=ip, sni=sni, timeout=timeout)
 
 
 async def run(front_domain: str) -> bool:
