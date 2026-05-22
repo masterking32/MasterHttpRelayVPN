@@ -868,4 +868,14 @@ def parse_relay_response(body: bytes, max_body_bytes: int) -> bytes:
         log.warning("JSON parse failed. Response: %s", preview[:200])
         return error_response(502, error_msg)
 
+    # New Code.gs contract can wrap legacy payload in:
+    # {ok:boolean, code:string, message:string, data:object|null}
+    if {"ok", "code", "message", "data"}.issubset(data.keys()):
+        if not data.get("ok"):
+            return error_response(502, f"Relay API error [{data.get('code')}]: {data.get('message')}")
+        wrapped = data.get("data")
+        if not isinstance(wrapped, dict):
+            return error_response(502, "Relay API returned invalid data envelope")
+        data = wrapped
+
     return parse_relay_json(data, max_body_bytes)

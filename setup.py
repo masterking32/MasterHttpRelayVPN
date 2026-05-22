@@ -18,6 +18,8 @@ import string
 import sys
 from pathlib import Path
 
+from src.core.config_sync import ConfigSyncManager, ConfigSyncError
+
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 EXAMPLE_PATH = HERE / "config.example.json"
@@ -159,38 +161,80 @@ def write_config(cfg: dict) -> None:
         f.write("\n")
 
 
+def _sync_runtime(cfg: dict) -> None:
+    sync = ConfigSyncManager(HERE)
+    artifacts = sync.sync_all_configs(cfg)
+    (HERE / "apps_script" / "Code.gs").write_text(artifacts["apps_script/Code.gs"], encoding="utf-8")
+    (HERE / "apps_script" / "cloudflare_worker.js").write_text(artifacts["apps_script/cloudflare_worker.js"], encoding="utf-8")
+    CONFIG_PATH.write_text(artifacts["config.json"], encoding="utf-8")
+
+
+def _load_existing_or_base() -> dict:
+    if CONFIG_PATH.exists():
+        with CONFIG_PATH.open(encoding="utf-8") as f:
+            return json.load(f)
+    return load_base_config()
+
+
+def _edit_existing(cfg: dict) -> dict:
+    print()
+    print(bold("Edit existing config"))
+    cfg["auth_key"] = prompt("auth_key", default=str(cfg.get("auth_key", random_auth_key())))
+    cfg = configure_apps_script(cfg)
+    cfg = configure_network(cfg)
+    return cfg
+
+
+def main_menu() -> str:
+    print()
+    print(bold("Main Menu"))
+    print("  1) Create new config")
+    print("  2) Edit existing config")
+    print("  3) Validate deployments")
+    print("  4) Sync configs to all files")
+    print("  5) View quota status")
+    print("  6) Advanced settings")
+    print("  7) Exit")
+    return prompt("Select option", default="7")
+
+
 def main() -> int:
     print()
     print(bold("MasterHttpRelayVPN - setup wizard"))
     print(dim("Answer a few questions and we'll write config.json for you."))
 
-    if CONFIG_PATH.exists():
-        if not prompt_yes_no("config.json already exists. Overwrite?", default=False):
-            print(dim("Nothing changed."))
+    cfg = _load_existing_or_base()
+    while True:
+        choice = main_menu()
+        if choice == "1":
+            cfg = load_base_config()
+            cfg["auth_key"] = prompt("auth_key", default=random_auth_key())
+            cfg = configure_apps_script(cfg)
+            cfg = configure_network(cfg)
+            write_config(cfg)
+            _sync_runtime(cfg)
+            print(green("[OK] created and synchronized config/runtime artifacts"))
+        elif choice == "2":
+            cfg = _edit_existing(cfg)
+            write_config(cfg)
+            _sync_runtime(cfg)
+            print(green("[OK] edited and synchronized config/runtime artifacts"))
+        elif choice == "3":
+            valid = bool(cfg.get("script_id") or cfg.get("script_ids"))
+            print(green("[OK] deployment configuration looks present") if valid else red("[FAIL] missing script_id/script_ids"))
+        elif choice == "4":
+            try:
+                _sync_runtime(cfg)
+                print(green("[OK] sync complete"))
+            except ConfigSyncError as exc:
+                print(red(f"[FAIL] sync failed: {exc}"))
+        elif choice == "5":
+            print(yellow("[WARN] quota dashboard not yet implemented in setup.py"))
+        elif choice == "6":
+            print(dim("Advanced settings are edited through option #2 in this release."))
+        elif choice == "7":
+            print(dim("Done."))
             return 0
-
-    cfg = load_base_config()
-
-    suggested_key = random_auth_key()
-    print()
-    print(bold("Shared password (auth_key)"))
-    print(dim("  Must match AUTH_KEY inside apps_script/Code.gs."))
-    cfg["auth_key"] = prompt("auth_key", default=suggested_key)
-
-    cfg = configure_apps_script(cfg)
-    cfg = configure_network(cfg)
-
-    write_config(cfg)
-
-    print()
-    print(green(f"[OK] wrote {CONFIG_PATH.name}"))
-    print()
-    print(bold("Next step:"))
-    print(f"  python main.py")
-    print()
-    print(yellow("Reminder: the AUTH_KEY inside apps_script/Code.gs must match the auth_key"))
-    print(yellow("you just entered - otherwise the relay will return 'unauthorized'."))
-    return 0
 
 
 if __name__ == "__main__":

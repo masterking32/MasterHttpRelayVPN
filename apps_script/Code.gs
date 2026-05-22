@@ -43,7 +43,7 @@ const SAFE_REPLAY_METHODS = { GET: 1, HEAD: 1, OPTIONS: 1 };
 function doPost(e) {
   try {
     var req = JSON.parse(e.postData.contents);
-    if (req.k !== AUTH_KEY) return _json({ e: "unauthorized" });
+    if (req.k !== AUTH_KEY) return _api(false, "unauthorized", "auth key mismatch", null);
 
     // Batch mode: { k, q: [...] }
     if (Array.isArray(req.q)) return _doBatch(req.q);
@@ -51,7 +51,7 @@ function doPost(e) {
     // Single mode
     return _doSingle(req);
   } catch (err) {
-    return _json({ e: String(err) });
+    return _api(false, "bad_request", String(err), null);
   }
 }
 
@@ -72,14 +72,14 @@ function _maybeGzip(bytes) {
 
 function _doSingle(req) {
   if (!req.u || typeof req.u !== "string" || !req.u.match(/^https?:\/\//i)) {
-    return _json({ e: "bad url" });
+    return _api(false, "bad_url", "url must be http(s)", null);
   }
   // Loop guard: refuse to relay back to any Apps Script deployment.
   // This fires when an exit node URL is misconfigured to point at a GAS
   // script — without this check the script would call itself indefinitely
   // and burn through the daily UrlFetch quota in seconds.
   if (_GAS_URL_RE.test(req.u)) {
-    return _json({ e: "loop detected: relay target cannot be a Google Apps Script URL" });
+    return _api(false, "loop_detected", "relay target cannot be a Google Apps Script URL", null);
   }
   var opts = _buildOpts(req);
   var resp = UrlFetchApp.fetch(req.u, opts);
@@ -90,7 +90,7 @@ function _doSingle(req) {
     b: Utilities.base64Encode(gz.b),
   };
   if (gz.gz) result.gz = 1;
-  return _json(result);
+  return _api(true, "ok", "relay_success", result);
 }
 
 function _doBatch(items) {
@@ -178,7 +178,7 @@ function _doBatch(items) {
       }
     }
   }
-  return _json({ q: results });
+  return _api(true, "ok", "batch_relay_success", { q: results });
 }
 
 function _buildOpts(req) {
@@ -221,19 +221,21 @@ function _respHeaders(resp) {
 }
 
 function doGet(e) {
-  return HtmlService.createHtmlOutput(
-    "<!DOCTYPE html><html><head><title>My App</title></head>" +
-      '<body style="font-family:sans-serif;max-width:600px;margin:40px auto">' +
-      "<h1>Welcome</h1><p>This application is running normally.</p>" +
-      "</body></html>"
-  );
+  return _api(true, "healthy", "deployment is reachable", {
+    now_ms: Date.now(),
+    quota_note: "apps script quotas are managed by Google account limits"
+  });
 }
 
-function _json(obj) {
-  // HtmlService responses can stay on script.google.com for /dev, while
-  // ContentService commonly bounces through script.googleusercontent.com.
-  // The Python client extracts the JSON payload from the body either way.
-  return HtmlService.createHtmlOutput(JSON.stringify(obj)).setXFrameOptionsMode(
-    HtmlService.XFrameOptionsMode.ALLOWALL
-  );
+function _api(ok, code, message, data) {
+  return ContentService
+    .createTextOutput(
+      JSON.stringify({
+        ok: !!ok,
+        code: String(code || (ok ? "ok" : "error")),
+        message: String(message || ""),
+        data: data === undefined ? null : data
+      })
+    )
+    .setMimeType(ContentService.MimeType.JSON);
 }

@@ -38,6 +38,7 @@ from core.constants import (
     TRACE_HOST_SUFFIXES,
     UNCACHEABLE_HEADER_NAMES,
 )
+from core.dns_cache import DnsCache
 from relay.domain_fronter import DomainFronter
 from .socks5 import negotiate_socks5
 from .proxy_support import (
@@ -95,6 +96,10 @@ class ProxyServer:
         self._client_tasks: set[asyncio.Task] = set()
         self._tcp_connect_timeout = self._cfg_float(
             config, "tcp_connect_timeout", TCP_CONNECT_TIMEOUT, minimum=1.0,
+        )
+        self._dns_cache = DnsCache(
+            ttl_s=float(config.get("dns_cache_ttl_s", 120.0)),
+            max_items=int(config.get("dns_cache_max_items", 4096)),
         )
         self._download_min_size = self._cfg_int(
             config, "chunked_download_min_size", 5 * 1024 * 1024, minimum=0,
@@ -520,7 +525,11 @@ class ProxyServer:
             result = await negotiate_socks5(reader, writer)
             if result is None:
                 return
-            host, port = result
+            cmd, host, port = result
+            if cmd == "udp_associate":
+                log.info("SOCKS5 UDP ASSOCIATE requested by %s", addr)
+                await self._handle_socks5_udp_associate(reader, writer)
+                return
             log.info("SOCKS5 CONNECT → %s:%d", host, port)
             await self._handle_target_tunnel(host, port, reader, writer)
         except asyncio.IncompleteReadError:
@@ -538,6 +547,29 @@ class ProxyServer:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+
+
+    async def _handle_socks5_udp_associate(self,
+                                           reader: asyncio.StreamReader,
+                                           writer: asyncio.StreamWriter):
+        """Handle SOCKS5 UDP ASSOCIATE for low-latency UDP apps (e.g., games)."""
+        loop = asyncio.get_running_loop()
+        transport, protocol = await loop.create_datagram_endpoint(
+            lambda: _Socks5UdpRelayProtocol(self.fronter),
+            local_addr=(self.socks_host, 0),
+        )
+        sockname = transport.get_extra_info("sockname")
+        bind_ip = sockname[0] if sockname else self.socks_host
+        bind_port = sockname[1] if sockname else 0
+
+        try:
+            writer.write(b"\x05\x00\x00\x01" + socket.inet_aton(bind_ip) + bind_port.to_bytes(2, "big"))
+            await writer.drain()
+            await reader.read()
+        finally:
+            transport.close()
+
 
     # ── CONNECT (HTTPS tunnelling) ────────────────────────────────
 
@@ -782,30 +814,35 @@ class ProxyServer:
             ipaddress.ip_address(lookup_target)
             candidates = [(0, lookup_target)]
         except ValueError:
-            try:
-                infos = await asyncio.wait_for(
-                    loop.getaddrinfo(
-                        lookup_target,
-                        port,
-                        family=socket.AF_UNSPEC,
-                        type=socket.SOCK_STREAM,
-                    ),
-                    timeout=timeout,
-                )
-            except Exception as exc:
-                raise OSError(f"dns lookup failed for {lookup_target}: {exc!r}") from exc
+            cached = self._dns_cache.get(lookup_target)
+            if cached is not None:
+                candidates = cached
+            else:
+                try:
+                    infos = await asyncio.wait_for(
+                        loop.getaddrinfo(
+                            lookup_target,
+                            port,
+                            family=socket.AF_UNSPEC,
+                            type=socket.SOCK_STREAM,
+                        ),
+                        timeout=timeout,
+                    )
+                except Exception as exc:
+                    raise OSError(f"dns lookup failed for {lookup_target}: {exc!r}") from exc
 
-            candidates = []
-            seen = set()
-            for family, _type, _proto, _canon, sockaddr in infos:
-                ip = sockaddr[0]
-                key = (family, ip)
-                if key in seen:
-                    continue
-                seen.add(key)
-                candidates.append((family, ip))
+                candidates = []
+                seen = set()
+                for family, _type, _proto, _canon, sockaddr in infos:
+                    ip = sockaddr[0]
+                    key = (family, ip)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((family, ip))
 
-            candidates.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+                candidates.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+                self._dns_cache.set(lookup_target, candidates)
 
         for family, ip in candidates:
             try:
@@ -1408,3 +1445,72 @@ class ProxyServer:
 
         writer.write(response)
         await writer.drain()
+
+
+class _Socks5UdpRelayProtocol(asyncio.DatagramProtocol):
+    """Best-effort SOCKS5 UDP relay (single-hop direct UDP forwarding)."""
+
+    def __init__(self, fronter):
+        self.transport: asyncio.DatagramTransport | None = None
+        self._client_addr = None
+        self._fronter = fronter
+        self._loop = asyncio.get_running_loop()
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+
+    async def _forward_udp(self, dst: str, dport: int, payload: bytes):
+        if self.transport is None or self._client_addr is None:
+            return
+        relayed = await self._fronter.relay_udp_packet(dst, dport, payload)
+        if relayed is not None:
+            header = self._build_socks_header(dst, dport)
+            if header is not None:
+                self.transport.sendto(header + relayed, self._client_addr)
+            return
+        self.transport.sendto(payload, (dst, dport))
+
+    @staticmethod
+    def _build_socks_header(host: str, port: int) -> bytes | None:
+        try:
+            host_raw = socket.inet_aton(host)
+            return b"\x00\x00\x00\x01" + host_raw + port.to_bytes(2, "big")
+        except OSError:
+            return None
+    def datagram_received(self, data, addr):
+        if self.transport is None:
+            return
+
+        if self._client_addr is None or addr == self._client_addr:
+            self._client_addr = addr
+            if len(data) < 10 or data[2] != 0x00:
+                return
+            atyp = data[3]
+            pos = 4
+            if atyp == 0x01:  # IPv4
+                dst = socket.inet_ntoa(data[pos:pos + 4])
+                pos += 4
+            elif atyp == 0x03:  # Domain
+                ln = data[pos]
+                pos += 1
+                dst = data[pos:pos + ln].decode(errors="replace")
+                pos += ln
+            elif atyp == 0x04:  # IPv6
+                dst = socket.inet_ntop(socket.AF_INET6, data[pos:pos + 16])
+                pos += 16
+            else:
+                return
+            dport = int.from_bytes(data[pos:pos + 2], "big")
+            payload = data[pos + 2:]
+            self._loop.create_task(self._forward_udp(dst, dport, payload))
+            return
+
+        # response from remote server -> encapsulate back to client
+        host, port = addr[0], addr[1]
+        try:
+            host_raw = socket.inet_aton(host)
+            header = b"\x00\x00\x00\x01" + host_raw + port.to_bytes(2, "big")
+        except OSError:
+            return
+        self.transport.sendto(header + data, self._client_addr)
