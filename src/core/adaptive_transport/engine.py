@@ -88,8 +88,19 @@ class AdaptiveRouteEngine:
             logger.info("session_transition", extra={"transition": "session_active", "route": self._route_key(self._active_route.target)})
             logger.info("route_rejected", extra={"reason": "session_active_locked", "selected": self._route_key(self._active_route.target), "candidate": self._route_key(best.target)})
             return self._active_route
-        if self._active_route and now - self._active_route.sampled_at < self.cfg.switch_guard_s and not self._hard_failure(self._active_route.target):
-            logger.info("route_rejected", extra={"reason": "switch_guard", "selected": self._route_key(self._active_route.target), "candidate": self._route_key(best.target)})
+        if (
+            self._active_route
+            and not self._hard_failure(self._active_route.target)
+            and now - self._active_route.sampled_at < self.cfg.switch_guard_s
+        ):
+            logger.info(
+                "route_rejected",
+                extra={
+                    "reason": "switch_guard",
+                    "selected": self._route_key(self._active_route.target),
+                    "candidate": self._route_key(best.target),
+                },
+            )
             return self._active_route
         if self._active_route and not self._hard_failure(self._active_route.target):
             logger.info("route_rejected", extra={"reason": "active_route_not_failed", "selected": self._route_key(self._active_route.target), "candidate": self._route_key(best.target)})
