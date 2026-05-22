@@ -38,6 +38,7 @@ from core.constants import (
     TRACE_HOST_SUFFIXES,
     UNCACHEABLE_HEADER_NAMES,
 )
+from core.dns_cache import DnsCache
 from relay.domain_fronter import DomainFronter
 from .socks5 import negotiate_socks5
 from .proxy_support import (
@@ -95,6 +96,10 @@ class ProxyServer:
         self._client_tasks: set[asyncio.Task] = set()
         self._tcp_connect_timeout = self._cfg_float(
             config, "tcp_connect_timeout", TCP_CONNECT_TIMEOUT, minimum=1.0,
+        )
+        self._dns_cache = DnsCache(
+            ttl_s=float(config.get("dns_cache_ttl_s", 120.0)),
+            max_items=int(config.get("dns_cache_max_items", 4096)),
         )
         self._download_min_size = self._cfg_int(
             config, "chunked_download_min_size", 5 * 1024 * 1024, minimum=0,
@@ -809,30 +814,35 @@ class ProxyServer:
             ipaddress.ip_address(lookup_target)
             candidates = [(0, lookup_target)]
         except ValueError:
-            try:
-                infos = await asyncio.wait_for(
-                    loop.getaddrinfo(
-                        lookup_target,
-                        port,
-                        family=socket.AF_UNSPEC,
-                        type=socket.SOCK_STREAM,
-                    ),
-                    timeout=timeout,
-                )
-            except Exception as exc:
-                raise OSError(f"dns lookup failed for {lookup_target}: {exc!r}") from exc
+            cached = self._dns_cache.get(lookup_target)
+            if cached is not None:
+                candidates = cached
+            else:
+                try:
+                    infos = await asyncio.wait_for(
+                        loop.getaddrinfo(
+                            lookup_target,
+                            port,
+                            family=socket.AF_UNSPEC,
+                            type=socket.SOCK_STREAM,
+                        ),
+                        timeout=timeout,
+                    )
+                except Exception as exc:
+                    raise OSError(f"dns lookup failed for {lookup_target}: {exc!r}") from exc
 
-            candidates = []
-            seen = set()
-            for family, _type, _proto, _canon, sockaddr in infos:
-                ip = sockaddr[0]
-                key = (family, ip)
-                if key in seen:
-                    continue
-                seen.add(key)
-                candidates.append((family, ip))
+                candidates = []
+                seen = set()
+                for family, _type, _proto, _canon, sockaddr in infos:
+                    ip = sockaddr[0]
+                    key = (family, ip)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    candidates.append((family, ip))
 
-            candidates.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+                candidates.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+                self._dns_cache.set(lookup_target, candidates)
 
         for family, ip in candidates:
             try:

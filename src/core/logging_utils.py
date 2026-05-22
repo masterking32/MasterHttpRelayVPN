@@ -187,7 +187,8 @@ class PrettyFormatter(logging.Formatter):
             if self.use_color:
                 time_part = f"{DIM}{FG_GRAY}{time_part}{RESET}"
 
-            line = f"{time_part}  {level_part}  {comp_part}  {message}"
+            event_meta = _event_metadata(record)
+            line = f"{time_part}  {level_part}  {comp_part}  {message}{event_meta}"
 
         # Exception tracebacks: render dimmed below the main line.
         if record.exc_info:
@@ -202,6 +203,23 @@ class PrettyFormatter(logging.Formatter):
             line = f"{line}\n{si}"
 
         return line
+
+
+def _event_metadata(record: logging.LogRecord) -> str:
+    """Render common structured metadata fields when present."""
+    fields = []
+    for key in (
+        "request_type",
+        "status_code",
+        "success",
+        "quota_state",
+        "relay_state",
+    ):
+        if hasattr(record, key):
+            fields.append(f"{key}={getattr(record, key)}")
+    if not fields:
+        return ""
+    return "  {" + ", ".join(fields) + "}"
 
 
 # ─── public API ────────────────────────────────────────────────────────────
