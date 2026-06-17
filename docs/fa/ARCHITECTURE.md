@@ -45,7 +45,7 @@ Browser یا app
 - pool گرم اتصال TLS برای fallback H1.
 - HTTP/2 multiplexing وقتی package `h2` نصب باشد.
 - batch کردن درخواست‌های static در burst ها.
-- چند `script_ids` اختیاری برای load balancing.
+- چند `script_id` اختیاری برای load balancing به صورت round-robin.
 - دانلود موازی range برای فایل‌های بزرگ.
 - Exit Node اختیاری برای مقصدهایی که خروجی Google را مسدود می‌کنند.
 

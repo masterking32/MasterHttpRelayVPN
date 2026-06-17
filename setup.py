@@ -111,10 +111,10 @@ def configure_apps_script(cfg: dict) -> dict:
     ids = [x.strip() for x in ids_raw.split(",") if x.strip()]
     if len(ids) == 1:
         cfg["script_id"] = ids[0]
-        cfg.pop("script_ids", None)
-    else:
-        cfg["script_ids"] = ids
-        cfg.pop("script_id", None)
+    elif len(ids) > 1:
+        cfg["script_id"] = ids
+    
+    cfg.pop("script_ids", None)
     return cfg
 
 

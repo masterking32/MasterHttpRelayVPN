@@ -6,11 +6,10 @@ Most users only need `script_id`, `auth_key`, and the default local ports. This 
 
 | Setting | Meaning |
 |---------|---------|
-| `script_id` | Your Google Apps Script Deployment ID. Use this for one deployment. |
-| `script_ids` | Array of Deployment IDs for load balancing. Use instead of `script_id`. |
+| `script_id` | Your Google Apps Script Deployment ID. Can be a single string or an array of strings for round-robin load balancing. |
 | `auth_key` | Shared password. Must match `AUTH_KEY` inside [apps_script/Code.gs](../apps_script/Code.gs). |
 
-If you use `script_ids`, every deployed copy of [apps_script/Code.gs](../apps_script/Code.gs) must use the same `AUTH_KEY`.
+If you use multiple IDs in `script_id`, every deployed copy of [apps_script/Code.gs](../apps_script/Code.gs) must use the same `AUTH_KEY`.
 
 ## Proxy Binding
 
